@@ -19,6 +19,7 @@ from agent.output_guard import apply_output_guardrails
 from utils.guardrails import check_user_input
 from utils.logger import get_logger
 from memory.long_term_memory import save_memory, forget_memories, retrieve_memory_context
+from memory.conversation_memory import recent_context_messages, update_conversation_summary
 from tools.knowledge_search import knowledge_search
 from tools.ticket_lookup import ticket_lookup
 from tools.ticket_creation import prepare_ticket
@@ -42,6 +43,12 @@ TOOLS = [
 logger = get_logger(__name__)
 llm = ChatOpenAI(model=OPENAI_CHAT_MODEL, temperature=0)
 tool_node = ToolNode(TOOLS, handle_tool_errors=True)
+_PREVIOUS_QUESTION_REQUEST = re.compile(
+    r"\b(?:what (?:was|is) my (?:previous|last|earlier) question|"
+    r"what did i ask (?:before|previously|earlier)|"
+    r"repeat my (?:previous|last|earlier) question)\b",
+    re.I,
+)
 
 
 class ScopeDecision(BaseModel):
@@ -75,6 +82,22 @@ def request_router_node(state: SupportState):
     if not guard.ok:
         logger.warning("Input blocked by guardrail: %s", guard.code)
         update.update({"_route": "input_guardrail", "_blocked_message": guard.message})
+        return update
+
+    if _PREVIOUS_QUESTION_REQUEST.search(latest):
+        previous_questions = [
+            _text(message).strip()
+            for message in messages
+            if getattr(message, "type", "") == "human"
+        ]
+        previous = previous_questions[-2] if len(previous_questions) > 1 else None
+        update.update({
+            "_route": "conversation_recall",
+            "_conversation_message": (
+                f"Your previous question was: {previous}"
+                if previous else "You have not asked a previous question in this conversation yet."
+            ),
+        })
         return update
 
     # Explicit opt-in memory command. No silent automatic profiling.
@@ -114,6 +137,11 @@ def select_request_route(state):
     return state.get("_route", "agent")
 
 
+def conversation_recall_node(state: SupportState):
+    """Return a prior user question from the current conversation."""
+    return {"messages": [AIMessage(content=state.get("_conversation_message", ""))]}
+
+
 def scope_classifier_node(state: SupportState):
     """Classify the message. Out-of-scope questions get the fixed 'not available' reply without
     reaching the answering model. If the classifier fails we fail open to the normal agent, which is
@@ -126,6 +154,9 @@ def scope_classifier_node(state: SupportState):
         f"{'User' if message.type == 'human' else 'Assistant'}: {_text(message)[:300]}"
         for message in recent[-7:]
     )
+    summary = state.get("conversation_summary", "")
+    if summary:
+        transcript = f"Earlier conversation summary: {summary}\n{transcript}"
     try:
         result = llm.with_structured_output(ScopeDecision).invoke(
             [SystemMessage(content=SCOPE_PROMPT), HumanMessage(content=transcript)])
@@ -165,21 +196,20 @@ def _kb_searched_this_turn(messages) -> bool:
 def agent_node(state: SupportState):
     """Call the model, forcing knowledge search first for IT support questions."""
     memory = state.get("memory_context") or "No saved memories."
-    system = SystemMessage(
-        content=(
-            f"{SYSTEM_PROMPT}\n\n"
-            "LONG-TERM USER MEMORY (context only; may be stale):\n"
-            f"{memory}"
-        )
-    )
-    messages = state.get("messages", [])
-    if state.get("intent") == "it_support" and not _kb_searched_this_turn(messages):
+    system = SystemMessage(content=SYSTEM_PROMPT)
+    history = state.get("messages", [])
+    if state.get("intent") == "it_support" and not _kb_searched_this_turn(history):
         # Grounding: an IT question must be answered from the knowledge base, so the first model
         # call of the turn is forced to be a knowledge_search call.
         model = llm.bind_tools(TOOLS, tool_choice="knowledge_search")
     else:
         model = llm.bind_tools(TOOLS)
-    response = model.invoke([system] + messages)
+    context = recent_context_messages(history, state.get("conversation_summary", ""))
+    if memory != "No saved memories.":
+        context.insert(0, HumanMessage(
+            content=f"LONG-TERM USER MEMORY (context only; may be stale):\n{memory}"
+        ))
+    response = model.invoke([system] + context)
     return {"messages": [response], "error": None}
 
 
@@ -191,9 +221,21 @@ def response_guardrail_node(state: SupportState):
     safe, actions = apply_output_guardrails(original, turn_messages(messages))
     if actions:
         logger.info("Output guardrail actions: %s", actions)
+    update = {}
     if safe != original:
-        return {"messages": [AIMessage(content=safe, id=getattr(last, "id", None))]}  # same id -> replaces
-    return {}
+        update["messages"] = [AIMessage(content=safe, id=getattr(last, "id", None))]
+    summary, summarized_turn_count = update_conversation_summary(
+        messages,
+        state.get("conversation_summary", ""),
+        state.get("summarized_turn_count", 0) or 0,
+        llm,
+        safe,
+    )
+    if summary != state.get("conversation_summary", ""):
+        update["conversation_summary"] = summary
+    if summarized_turn_count != state.get("summarized_turn_count", 0):
+        update["summarized_turn_count"] = summarized_turn_count
+    return update
 
 
 def memory_acknowledgement_node(state):
@@ -319,6 +361,7 @@ def build_graph(checkpointer=None):
         "cancel_ticket": cancel_ticket_node,
         "clarify_confirmation": clarify_confirmation_node,
         "memory_acknowledgement": memory_acknowledgement_node,
+        "conversation_recall": conversation_recall_node,
     }
     for name, node in nodes.items():
         builder.add_node(name, node)
@@ -332,6 +375,7 @@ def build_graph(checkpointer=None):
             "cancel": "cancel_ticket",
             "clarify": "clarify_confirmation",
             "memory_acknowledgement": "memory_acknowledgement",
+            "conversation_recall": "conversation_recall",
             "input_guardrail": "input_guardrail",
         },
     )
@@ -357,6 +401,7 @@ def build_graph(checkpointer=None):
         "cancel_ticket",
         "clarify_confirmation",
         "memory_acknowledgement",
+        "conversation_recall",
         "out_of_scope_response",
         "input_guardrail",
         "response_guardrail",

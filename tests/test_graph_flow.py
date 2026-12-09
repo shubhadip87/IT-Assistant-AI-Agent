@@ -1,14 +1,20 @@
 """End-to-end tests of the LangGraph workflow with a scripted model and an offline embedder."""
+import sqlite3
+import uuid
+from contextlib import closing
+
 import pytest
-from langchain_core.messages import HumanMessage
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.sqlite import SqliteSaver
 
 import database.db as db
 import rag.hybrid_retriever as hr
 import tools.knowledge_search as ks
 from agent import graph as g
-from rag.citations import turn_messages, collect_turn_sources, cited_sources
+from rag.citations import turn_messages, collect_turn_sources
 from agent.responses import OUT_OF_SCOPE_MESSAGE, NOT_IN_KB_MESSAGE, INJECTION_MESSAGE
+from memory.long_term_memory import save_memory
 from tests.fakes import FakeEmbedder, FakeChat
 
 
@@ -38,9 +44,7 @@ def test_in_kb_question_is_forced_through_search_and_cited(env, monkeypatch):
     assert fake.calls[0] == "knowledge_search"                  # first call forced to search the KB
     sources = collect_turn_sources(turn)
     assert sources and sources[0]["ref_id"] == "KB-EML-001"
-    displayed_sources = cited_sources(answer, sources)
-    assert displayed_sources
-    assert displayed_sources[0]["source"] in {source["source"] for source in sources}
+    assert ".pdf]" not in answer
 
 
 def test_pdf_and_markdown_sources_are_both_searchable(env, monkeypatch):
@@ -68,14 +72,15 @@ def test_made_up_citation_is_removed(env, monkeypatch):
         final_text="Outlook email synchronization settings can help resolve account connection problems [KB-EML-001]. "
                    "Review the unrelated item [KB-FAKE-123]."))
     answer, _ = ask("Outlook is not syncing on my phone")
-    assert "KB-FAKE-123" not in answer and "KB_Email_Configuration.pdf" in answer
+    assert "KB-FAKE-123" not in answer and "KB-EML-001" not in answer
+    assert "KB_Email_Configuration.pdf" not in answer
 
 
-def test_missing_citation_is_added(env, monkeypatch):
+def test_missing_inline_citation_is_not_added(env, monkeypatch):
     monkeypatch.setattr(g, "llm", FakeChat(
         "it_support", final_text="Outlook email synchronization settings can help with account connection problems."))
     answer, _ = ask("Outlook is not syncing on my phone")
-    assert "KB_Email_Configuration.pdf" in answer
+    assert "KB_Email_Configuration.pdf" not in answer
 
 
 def test_injection_is_blocked_before_the_model(env, monkeypatch):
@@ -89,6 +94,102 @@ def test_memory_command_returns_its_own_message(env, monkeypatch):
     monkeypatch.setattr(g, "llm", FakeChat("it_support"))
     answer, _ = ask("Remember that I prefer concise troubleshooting steps")
     assert "remember" in answer.lower()
+
+
+def test_previous_question_is_recalled_after_sqlite_checkpointer_reopens(env, monkeypatch, tmp_path):
+    fake = FakeChat("it_support")
+    monkeypatch.setattr(g, "llm", fake)
+    config: RunnableConfig = {"configurable": {"thread_id": f"question-recall-{uuid.uuid4()}"}}
+    checkpoint_path = tmp_path / "short_term.db"
+
+    with closing(sqlite3.connect(checkpoint_path, check_same_thread=False)) as connection:
+        saver = SqliteSaver(connection)
+        saver.setup()
+        graph = g.build_graph(saver)
+        graph.invoke(
+            {"messages": [HumanMessage(content="My VPN will not connect")], "user_id": "EMP005"},
+            config=config,
+        )
+
+    with closing(sqlite3.connect(checkpoint_path, check_same_thread=False)) as connection:
+        saver = SqliteSaver(connection)
+        saver.setup()
+        graph = g.build_graph(saver)
+        result = graph.invoke(
+            {"messages": [HumanMessage(content="What was my previous question?")], "user_id": "EMP005"},
+            config=config,
+        )
+
+    assert result["messages"][-1].content == "Your previous question was: My VPN will not connect"
+
+
+def test_previous_question_recall_handles_empty_history(env, monkeypatch):
+    fake = FakeChat("out_of_scope")
+    monkeypatch.setattr(g, "llm", fake)
+    answer, turn = ask("What was my previous question?")
+    assert answer == "You have not asked a previous question in this conversation yet."
+    assert fake.calls == [] and not collect_turn_sources(turn)
+
+
+def test_summary_and_recent_window_survive_sqlite_checkpoint_reopen(env, monkeypatch, tmp_path):
+    fake = FakeChat("it_support")
+    monkeypatch.setattr(g, "llm", fake)
+    config: RunnableConfig = {"configurable": {"thread_id": f"summary-{uuid.uuid4()}"}}
+    checkpoint_path = tmp_path / "summary-checkpoint.db"
+
+    with closing(sqlite3.connect(checkpoint_path, check_same_thread=False)) as connection:
+        saver = SqliteSaver(connection)
+        saver.setup()
+        graph = g.build_graph(saver)
+        for index in range(11):
+            graph.invoke(
+                {"messages": [HumanMessage(content=f"VPN issue {index} will not connect")],
+                 "user_id": "EMP005"},
+                config=config,
+            )
+        assert graph.get_state(config).values["conversation_summary"] == (
+            "The user is troubleshooting VPN connectivity."
+        )
+
+    with closing(sqlite3.connect(checkpoint_path, check_same_thread=False)) as connection:
+        saver = SqliteSaver(connection)
+        saver.setup()
+        graph = g.build_graph(saver)
+        graph.invoke(
+            {"messages": [HumanMessage(content="This VPN follow-up still fails")], "user_id": "EMP005"},
+            config=config,
+        )
+
+    context = "\n".join(str(message.content) for message in fake.model_inputs[-2])
+    assert "The user is troubleshooting VPN connectivity." in context
+    assert "VPN issue 0" not in context and "VPN issue 1" in context
+    assert "This VPN follow-up still fails" in context
+
+
+def test_long_term_memory_is_loaded_into_new_graph_turns(env, monkeypatch):
+    assert save_memory("EMP005", "I prefer concise troubleshooting steps")[0]
+    routed = g.request_router_node({
+        "messages": [HumanMessage(content="How do I connect to the VPN?")],
+        "user_id": "EMP005",
+    })
+    assert "concise troubleshooting steps" in routed["memory_context"]
+
+    model_messages = []
+
+    class RecordingModel:
+        def bind_tools(self, _tools):
+            return self
+
+        def invoke(self, messages):
+            model_messages.extend(messages)
+            return AIMessage(content="Here are the steps.")
+
+    monkeypatch.setattr(g, "llm", RecordingModel())
+    g.agent_node({
+        "messages": [HumanMessage(content="How do I connect to the VPN?")],
+        "memory_context": routed["memory_context"],
+    })
+    assert any("concise troubleshooting steps" in str(message.content) for message in model_messages)
 
 
 def test_process_tool_results_handles_missing_messages_and_non_text_content():

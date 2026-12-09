@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import pytest
+from langchain_core.runnables import RunnableConfig
 from streamlit.testing.v1 import AppTest
 
 import database.db as db
@@ -10,6 +11,7 @@ import tools.knowledge_search as ks
 from agent import graph as g
 from tests.fakes import FakeEmbedder, FakeChat
 from agent.responses import OUT_OF_SCOPE_MESSAGE
+from agent.graph import checkpointer
 
 
 @pytest.fixture
@@ -54,10 +56,22 @@ def test_first_question_asks_for_employee_id_then_answers_it(chat):
     assert chat.session_state["user_id"] == "EMP005"
     names = [m for _r, m in transcript(chat)]
     assert any("verified" in m and "employee" in m for m in names)
-    assert ".pdf]" in names[-1]                                  # the held question was answered with a file citation
+    assert ".pdf]" not in names[-1]
     assert "Vikram Singh" in sidebar_text(chat)
     assert not any("IT Admin Dashboard" in h.value for h in chat.header)
-    assert chat.expander and any("Sources" in e.label for e in chat.expander)
+    assert any("Sources (" in e.label for e in chat.expander)
+
+
+def test_clear_conversation_deletes_its_checkpoint(chat):
+    say(chat, "EMP005 My VPN is disconnected")
+    thread_id = chat.session_state["thread_id"]
+    config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
+    assert checkpointer.get_tuple(config) is not None
+
+    next(button for button in chat.button if button.label == "Clear / New conversation").click().run()
+
+    assert chat.session_state["thread_id"] != thread_id
+    assert checkpointer.get_tuple(config) is None
 
 
 def test_wrong_id_is_rejected_and_locks_after_max_attempts(chat):

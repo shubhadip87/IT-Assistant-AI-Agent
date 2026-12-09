@@ -62,6 +62,12 @@ The application provides conversational IT support, knowledge-base-driven answer
 - Users can also clear all saved memories using the sidebar.
 - Saved memories are retrieved and supplied as context in subsequent conversations.
 
+### Short-Term Conversation Memory
+- LangGraph's SQLite checkpointer stores message history and graph state by conversation thread.
+- The model receives a rolling window of the 10 latest completed Q&A turns plus a checkpointed summary of older turns.
+- Follow-up questions can use earlier messages in the same thread, including recalling the previous user question.
+- Clear / New conversation and sign-out delete that thread's checkpoint; long-term saved memories remain available.
+
 ### IT Admin Dashboard
 - View all tickets.
 - Update ticket statuses.

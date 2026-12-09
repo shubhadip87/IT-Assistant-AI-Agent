@@ -7,9 +7,9 @@ Build a modular IT support assistant that answers knowledge-base questions, look
 Python, Streamlit, LangGraph, LangChain OpenAI integration, OpenAI chat model, OpenAI text embeddings, FAISS, BM25, SQLite and pytest.
 
 ## Memory design
-**Conversation checkpoint memory:** LangGraph SQLite checkpointer persists the graph state and message history by `thread_id`.
+**Short-term conversation memory:** The LangGraph SQLite checkpointer persists messages, an incremental summary, and graph state by `thread_id`. The model receives the summary plus the 10 most recent completed Q&A turns and current tool interaction. The same thread can recall earlier user questions; Clear / New conversation and sign-out delete that thread's checkpoint.
 
-**Long-term user memory:** `memory/long_term_memory.py` stores explicit user-approved facts in the `user_memories` SQLite table keyed by `user_id`. The graph loads those facts at the start of a turn and adds them to the model's system context. Memory can be listed, selectively forgotten or cleared.
+**Long-term user memory:** `memory/long_term_memory.py` stores explicit user-approved facts in the `user_memories` SQLite table keyed by `user_id`. This memory is independent of conversation threads, is loaded at the start of each turn and added to the model's system context, and can be listed, selectively forgotten or cleared.
 
 **Streamlit UI state:** Used for rendering chat messages and current session identifiers; it is not the durable memory store.
 

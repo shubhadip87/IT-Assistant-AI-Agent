@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from config import KNOWLEDGE_BASE_PATH
+from langchain_community.document_loaders import PyPDFLoader, TextLoader
 
 logger = logging.getLogger(__name__)
 
@@ -56,10 +57,7 @@ def _unwrap(text: str) -> str:
 
 def _parse_pdf(path: Path) -> list[dict]:
     """Extract article records from a PDF, or one record per page as a fallback."""
-    from pypdf import PdfReader  # imported lazily so Markdown-only setups do not need it
-
-    reader = PdfReader(str(path))
-    pages = _clean_page_texts([(p.extract_text() or "") for p in reader.pages])
+    pages = _clean_page_texts([doc.page_content for doc in PyPDFLoader(str(path)).load()])
     if not any(pages):
         logger.warning("No extractable text in %s (scanned PDF?) - skipped", path.name)
         return []
@@ -96,7 +94,7 @@ def _parse_pdf(path: Path) -> list[dict]:
 
 def _parse_markdown(path: Path, counters: dict) -> list[dict]:
     """Convert Markdown headings into separately citable article sections."""
-    text = path.read_text(encoding="utf-8", errors="ignore").strip()
+    text = TextLoader(str(path), encoding="utf-8", autodetect_encoding=True).load()[0].page_content.strip()
     if not text:
         return []
     prefix = _id_prefix(path)
@@ -130,7 +128,7 @@ def _next_ref_id(prefix: str, counters: dict) -> str:
 
 def _parse_text(path: Path, counters: dict) -> list[dict]:
     """Load a plain-text file as one citable document."""
-    text = path.read_text(encoding="utf-8-sig", errors="replace").strip()
+    text = TextLoader(str(path), encoding="utf-8-sig", autodetect_encoding=True).load()[0].page_content.strip()
     if not text:
         return []
     prefix = _id_prefix(path)

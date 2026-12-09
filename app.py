@@ -6,8 +6,8 @@ import uuid
 import streamlit as st
 from langchain_core.messages import HumanMessage, AIMessage
 
-from rag.citations import turn_messages, collect_turn_sources, cited_sources, format_source
-from agent.graph import graph
+from rag.citations import turn_messages, collect_turn_sources, format_source
+from agent.graph import graph, checkpointer
 from config import OPENAI_CHAT_MODEL, MAX_ID_ATTEMPTS, ID_LOCKOUT_SECONDS
 from database.db import (
     init_db, get_employee, list_all_tickets,
@@ -44,6 +44,7 @@ if st.session_state.user_id and not employee:       # record removed/deactivated
 
 def reset_conversation():
     """Start a new chat thread and clear in-page conversation data."""
+    checkpointer.delete_thread(st.session_state.thread_id)
     st.session_state.thread_id = str(uuid.uuid4())
     st.session_state.chat_history = []
     st.session_state.tool_events = []
@@ -81,7 +82,7 @@ def run_agent(question: str):
                 st.session_state.tool_events.append(event)
         answer = next((m.content for m in reversed(turn) if isinstance(m, AIMessage) and m.content),
                       "I couldn't generate a response. Please try again.")
-        sources = cited_sources(answer, collect_turn_sources(turn))
+        sources = collect_turn_sources(turn)
         add_message("assistant", answer, sources)
     except Exception:
         logger.exception("Chat request failed")

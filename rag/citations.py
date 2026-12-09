@@ -1,12 +1,7 @@
 """Citation formatting and source validation for retrieved knowledge documents."""
 import re
-from collections.abc import Sequence
 from pathlib import PureWindowsPath
 
-import numpy as np
-from langchain_core.documents import Document
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 from langchain_core.messages import ToolMessage
 
 _CITATION_SHAPE = re.compile(r"\[((?:KB|[A-Z]{2,10})-(?:[A-Z]{2,5}-)?\d{2,3})\]")
@@ -90,65 +85,13 @@ def sanitize_citations(text: str, allowed: set[str]) -> tuple[str, list[str]]:
     return cleaned.strip(), removed
 
 
-def _source_text(source: dict | Document) -> str:
-    """Read content from a retrieval dictionary or LangChain document."""
-    if isinstance(source, Document):
-        return source.page_content
-    return str(source.get("text") or source.get("page_content") or "")
-
-
-def _source_name(source: dict | Document) -> str:
-    """Read the source filename from a retrieval dictionary or LangChain document."""
-    if isinstance(source, Document):
-        name = source.metadata.get("source", "unknown")
-    else:
-        name = source.get("source", "unknown")
-    return source_filename(str(name))
-
-
-def generate_citations(summary: str, docs: Sequence[dict | Document], top_k: int = 2) -> str:
-    """Cite each factual sentence with its top matching source filenames.
-
-    Sentences with three or fewer words are left alone. A source is cited only
-    when its TF-IDF cosine similarity exceeds 0.05.
-    """
-    if not summary or top_k <= 0:
-        return summary or ""
-
-    source_docs = []
-    for doc in docs:
-        content = _source_text(doc).strip()
-        if content:
-            source_docs.append((_source_name(doc), content))
-    if not source_docs:
-        return summary
-
-    vectorizer = TfidfVectorizer(stop_words="english")
-    source_matrix = vectorizer.fit_transform([item[1] for item in source_docs])
-    pieces = re.split(r"(?<=[.!?])(?=\s|$)", summary)
-    cited_pieces = []
-
-    for piece in pieces:
-        leading = piece[:len(piece) - len(piece.lstrip())]
-        sentence = piece.strip()
-        if len(sentence.split()) <= 3:
-            cited_pieces.append(piece)
-            continue
-        if _FILE_CITATION.search(sentence):
-            cited_pieces.append(piece)
-            continue
-
-        query_vector = vectorizer.transform([sentence])
-        similarities = cosine_similarity(query_vector, source_matrix).flatten()
-        top_indices = np.argsort(similarities)[::-1][:top_k]
-        matched_sources = list(dict.fromkeys(
-            source_docs[i][0] for i in top_indices if similarities[i] > 0.05
-        ))
-        if matched_sources:
-            sentence += f" [{', '.join(matched_sources[:top_k])}]"
-        cited_pieces.append(leading + sentence)
-
-    return "".join(cited_pieces)
+def remove_inline_citations(text: str) -> str:
+    """Remove article IDs and source filenames from the answer body."""
+    cleaned = _CITATION_SHAPE.sub("", text or "")
+    cleaned = _FILE_CITATION.sub("", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"[ \t]+([.,;:])", r"\1", cleaned)
+    return cleaned.strip()
 
 
 def cited_sources(answer: str, sources: list[dict]) -> list[dict]:

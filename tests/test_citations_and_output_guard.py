@@ -1,7 +1,6 @@
-from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, ToolMessage
 from rag.citations import (collect_turn_sources, extract_citation_ids, sanitize_citations,
-                           cited_sources, generate_citations, source_filename, turn_messages)
+                           cited_sources, remove_inline_citations, source_filename, turn_messages)
 from agent.output_guard import apply_output_guardrails
 from agent.prompts import PROMPT_CANARY
 from agent.responses import NOT_IN_KB_MESSAGE
@@ -42,29 +41,15 @@ def test_cited_sources_follow_answer_order():
         "junk_mail.md", "KB_Email_Configuration.pdf"]
 
 
-def test_generate_citations_matches_each_sentence_to_source_files():
-    summary = ("Outlook synchronization settings can resolve account connection problems. "
-               "Review junk email filtering rules and blocked messages.")
-    cited = generate_citations(summary, SRC)
-    assert "[KB_Email_Configuration.pdf]" in cited
-    assert "junk_mail.md" in cited
-    assert cited.count("[") == 2
-
-
-def test_generate_citations_preserves_short_sentences_and_ignores_unrelated_text():
-    summary = "Done. The banana telescope sleeps peacefully."
-    cited = generate_citations(summary, SRC)
-    assert cited == summary
+def test_remove_inline_citations_preserves_other_bracketed_text():
+    summary = ("Would you like me to help create a support ticket for this VPN issue? "
+               "[KB_Network_Troubleshooting.pdf] "
+               "[KB_Network_Troubleshooting.pdf, vpn_troubleshooting.md]")
+    assert remove_inline_citations(summary) == (
+        "Would you like me to help create a support ticket for this VPN issue?")
+    assert remove_inline_citations("Check the Wi-Fi setup [KB-NET-001] [Wi-Fi].") == (
+        "Check the Wi-Fi setup [Wi-Fi].")
     assert source_filename(r"C:\docs\policy_updates.txt") == "policy_updates.txt"
-
-
-def test_generate_citations_accepts_langchain_documents():
-    docs = [Document(
-        page_content="Outlook email synchronization settings and account connection troubleshooting.",
-        metadata={"source": r"C:\knowledge\email_setup.pdf"},
-    )]
-    answer = generate_citations("Outlook settings can resolve account connection errors.", docs)
-    assert answer.endswith("[email_setup.pdf]")
 
 
 def test_guard_replaces_ungrounded_answer_when_kb_has_nothing():
@@ -79,19 +64,21 @@ def test_guard_keeps_answer_when_ticket_tool_also_used():
     assert text == "I prepared a ticket for you."
 
 
-def test_guard_removes_fake_citations_and_adds_missing_ones():
+def test_guard_removes_inline_citations_from_answer():
     turn = kb_turn(SRC)
-    answer = "Check Outlook synchronization settings and account connections [KB-FAKE-001]."
+    answer = ("Check Outlook synchronization settings and account connections "
+              "[KB-FAKE-001] [KB_Email_Configuration.pdf].")
     text, actions = apply_output_guardrails(answer, turn)
-    assert "KB-FAKE-001" not in text and "[KB_Email_Configuration.pdf]" in text
+    assert "KB-FAKE-001" not in text and "KB_Email_Configuration.pdf" not in text
     assert any(a.startswith("invalid_citations_removed") for a in actions)
-    assert "sentence_citations_added" in actions
+    assert "inline_citations_removed" in actions
 
 
-def test_guard_leaves_valid_cited_answer_unchanged():
+def test_guard_removes_valid_inline_citations_too():
     turn = kb_turn(SRC)
     answer = "Outlook synchronization settings resolve account connection problems [KB_Email_Configuration.pdf]."
-    assert apply_output_guardrails(answer, turn) == (answer, [])
+    assert apply_output_guardrails(answer, turn) == (
+        "Outlook synchronization settings resolve account connection problems.", ["inline_citations_removed"])
 
 
 def test_guard_blocks_prompt_leak_and_redacts_keys():
