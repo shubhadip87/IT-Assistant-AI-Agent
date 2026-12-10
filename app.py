@@ -6,7 +6,12 @@ import uuid
 import streamlit as st
 from langchain_core.messages import HumanMessage, AIMessage
 
-from rag.citations import turn_messages, collect_turn_sources, format_source
+from rag.citations import (
+    turn_messages,
+    collect_turn_sources,
+    format_source,
+    answer_indicates_no_kb_coverage,
+)
 from agent.graph import graph, checkpointer
 from config import OPENAI_CHAT_MODEL, MAX_ID_ATTEMPTS, ID_LOCKOUT_SECONDS
 from database.db import (
@@ -83,7 +88,11 @@ def run_agent(question: str):
                 st.session_state.tool_events.append(event)
         answer = next((m.content for m in reversed(turn) if isinstance(m, AIMessage) and m.content),
                       "I couldn't generate a response. Please try again.")
-        sources = collect_turn_sources(turn)[:MAX_DISPLAY_SOURCES]
+        sources = (
+            []
+            if answer_indicates_no_kb_coverage(answer)
+            else collect_turn_sources(turn)[:MAX_DISPLAY_SOURCES]
+        )
         add_message("assistant", answer, sources)
     except Exception:
         logger.exception("Chat request failed")
