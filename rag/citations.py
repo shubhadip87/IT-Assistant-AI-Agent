@@ -8,6 +8,13 @@ _CITATION_SHAPE = re.compile(r"\[((?:KB|[A-Z]{2,10})-(?:[A-Z]{2,5}-)?\d{2,3})\]"
 _FILE_CITATION = re.compile(
     r"\[((?:[A-Za-z0-9 _().-]+\.[A-Za-z0-9]{1,8})(?:\s*,\s*[A-Za-z0-9 _().-]+\.[A-Za-z0-9]{1,8})*)\]"
 )
+_NO_KB_COVERAGE = re.compile(
+    r"\b(?:does not|doesn't|do not|don't)\s+have\b[^.!?]{0,60}"
+    r"\b(?:article|entry|guidance|information|coverage)\b"
+    r"|\bno\s+(?:specific\s+|relevant\s+|direct\s+)?"
+    r"(?:article|entry|guidance|information|coverage)\b",
+    re.I,
+)
 
 
 def source_filename(source: str) -> str:
@@ -35,6 +42,11 @@ def collect_turn_sources(turn: list) -> list[dict]:
                     if old is None or source.get("score", 0) > old.get("score", 0):
                         best[source["ref_id"]] = source
     return sorted(best.values(), key=lambda source: source.get("score", 0), reverse=True)
+
+
+def answer_indicates_no_kb_coverage(answer: str) -> bool:
+    """Return whether the answer explicitly says the knowledge base lacks an article."""
+    return bool(_NO_KB_COVERAGE.search(answer or ""))
 
 
 def _citation_filenames(text: str) -> list[tuple[int, str]]:

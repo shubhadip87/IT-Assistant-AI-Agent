@@ -1,6 +1,7 @@
 from langchain_core.messages import AIMessage, ToolMessage
-from rag.citations import (collect_turn_sources, extract_citation_ids, sanitize_citations,
-                           cited_sources, remove_inline_citations, source_filename, turn_messages)
+from rag.citations import (answer_indicates_no_kb_coverage, collect_turn_sources, extract_citation_ids,
+                           sanitize_citations, cited_sources, remove_inline_citations, source_filename,
+                           turn_messages)
 from agent.output_guard import apply_output_guardrails
 from agent.prompts import PROMPT_CANARY
 from agent.responses import NOT_IN_KB_MESSAGE
@@ -20,6 +21,13 @@ def test_collect_sources_dedupes_and_sorts():
     turn = kb_turn(SRC + [{**SRC[0], "score": 0.9}])
     sources = collect_turn_sources(turn)
     assert [s["ref_id"] for s in sources] == ["KB-EML-004", "KB-EML-010"] and sources[0]["score"] == 0.9
+
+
+def test_no_kb_coverage_answer_does_not_claim_retrieved_sources():
+    assert answer_indicates_no_kb_coverage(
+        "The IT knowledge base does not have a specific article addressing general Bluetooth issues."
+    )
+    assert not answer_indicates_no_kb_coverage("These steps are covered in the VPN setup article.")
 
 
 def test_turn_messages_only_after_last_human():

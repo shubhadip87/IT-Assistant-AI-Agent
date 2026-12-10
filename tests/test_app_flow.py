@@ -64,6 +64,31 @@ def test_first_question_asks_for_employee_id_then_answers_it(chat):
     assert all(int(label.split("(", 1)[1].split(")", 1)[0]) <= 2 for label in source_labels)
 
 
+def test_no_sources_are_shown_when_answer_says_kb_has_no_article(chat, monkeypatch):
+    chat.fake.final_text = (
+        "The IT knowledge base does not have a specific article addressing general Bluetooth issues. "
+        "Would you like me to prepare a support ticket?"
+    )
+
+    class Retriever:
+        def search(self, _query):
+            return [{
+                "ref_id": "KB-LAP-001",
+                "title": "Laptop troubleshooting",
+                "source": "KB_Laptop_Troubleshooting.pdf",
+                "page": 1,
+                "score": 0.6,
+                "text": "Laptop troubleshooting information.",
+            }]
+
+    monkeypatch.setattr(ks, "get_retriever", lambda: Retriever())
+    say(chat, "I am having a Bluetooth issue")
+    say(chat, "EMP005")
+
+    assert "does not have a specific article" in transcript(chat)[-1][1]
+    assert not any(e.label.startswith("📚 Sources (") for e in chat.expander)
+
+
 def test_clear_conversation_deletes_its_checkpoint(chat):
     say(chat, "EMP005 My VPN is disconnected")
     thread_id = chat.session_state["thread_id"]
