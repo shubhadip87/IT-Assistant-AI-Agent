@@ -1,3 +1,5 @@
+from docx import Document
+
 from rag.document_loader import load_documents
 from rag.chunking import chunk_documents
 
@@ -43,3 +45,24 @@ def test_chunks_keep_citation_metadata():
     chunks = chunk_documents(load_documents())
     assert all({"ref_id", "title", "source", "page", "chunk", "text"} <= set(c) for c in chunks)
     assert all("path" not in c for c in chunks)
+
+
+def test_loads_word_and_plain_text_files(monkeypatch, tmp_path):
+    text_path = tmp_path / "policy_notes.txt"
+    text_path.write_text("Plain-text IT guidance.", encoding="utf-8")
+
+    word_path = tmp_path / "network_guide.docx"
+    word = Document()
+    word.add_paragraph("Word document guidance.")
+    table = word.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "Setting"
+    table.cell(0, 1).text = "Enabled"
+    word.save(word_path)
+
+    monkeypatch.setattr("rag.document_loader.KNOWLEDGE_BASE_PATH", tmp_path)
+    docs = {doc["source"]: doc for doc in load_documents()}
+
+    assert docs["policy_notes.txt"]["text"] == "Plain-text IT guidance."
+    assert docs["policy_notes.txt"]["page"] is None
+    assert "Word document guidance." in docs["network_guide.docx"]["text"]
+    assert "Setting | Enabled" in docs["network_guide.docx"]["text"]

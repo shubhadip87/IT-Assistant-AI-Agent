@@ -1,0 +1,1 @@
+"""SQLite schema and access helpers for employees and support tickets."""

@@ -1,12 +1,14 @@
 from langchain_core.messages import AIMessage, ToolMessage
-from agent.citations import (collect_turn_sources, extract_citation_ids, sanitize_citations,
-                             cited_sources, turn_messages)
+from rag.citations import (collect_turn_sources, extract_citation_ids, sanitize_citations,
+                           cited_sources, remove_inline_citations, source_filename, turn_messages)
 from agent.output_guard import apply_output_guardrails
 from agent.prompts import PROMPT_CANARY
 from agent.responses import NOT_IN_KB_MESSAGE
 
-SRC = [{"ref_id": "KB-EML-004", "title": "No emails", "source": "KB_Email_Configuration.pdf", "page": 3, "score": 0.6},
-       {"ref_id": "KB-EML-010", "title": "Junk", "source": "KB_Email_Configuration.pdf", "page": 5, "score": 0.4}]
+SRC = [{"ref_id": "KB-EML-004", "title": "No emails", "source": "KB_Email_Configuration.pdf", "page": 3,
+        "score": 0.6, "text": "Outlook email synchronization settings and account connection troubleshooting."},
+       {"ref_id": "KB-EML-010", "title": "Junk", "source": "junk_mail.md", "page": 5,
+        "score": 0.4, "text": "Junk email filtering rules and how to review the blocked message list."}]
 
 
 def kb_turn(artifact):
@@ -28,14 +30,26 @@ def test_turn_messages_only_after_last_human():
 
 
 def test_extract_and_sanitize():
-    text = "Do this [KB-EML-004]. Then that [KB-ZZZ-999] and [Wi-Fi] stays."
-    assert extract_citation_ids(text) == ["KB-EML-004", "KB-ZZZ-999"]
-    cleaned, removed = sanitize_citations(text, {"KB-EML-004"})
-    assert removed == ["KB-ZZZ-999"] and "[KB-EML-004]" in cleaned and "[Wi-Fi]" in cleaned and "ZZZ" not in cleaned
+    text = "Do this [KB_Email_Configuration.pdf]. Then that [fake.pdf] and [Wi-Fi] stays."
+    assert extract_citation_ids(text, {"KB_Email_Configuration.pdf"}) == ["KB_Email_Configuration.pdf"]
+    cleaned, removed = sanitize_citations(text, {"KB_Email_Configuration.pdf"})
+    assert removed == ["fake.pdf"] and "[KB_Email_Configuration.pdf]" in cleaned and "[Wi-Fi]" in cleaned
 
 
 def test_cited_sources_follow_answer_order():
-    assert [s["ref_id"] for s in cited_sources("a [KB-EML-010] b [KB-EML-004]", SRC)] == ["KB-EML-010", "KB-EML-004"]
+    assert [s["source"] for s in cited_sources("a [junk_mail.md] b [KB_Email_Configuration.pdf]", SRC)] == [
+        "junk_mail.md", "KB_Email_Configuration.pdf"]
+
+
+def test_remove_inline_citations_preserves_other_bracketed_text():
+    summary = ("Would you like me to help create a support ticket for this VPN issue? "
+               "[KB_Network_Troubleshooting.pdf] "
+               "[KB_Network_Troubleshooting.pdf, vpn_troubleshooting.md]")
+    assert remove_inline_citations(summary) == (
+        "Would you like me to help create a support ticket for this VPN issue?")
+    assert remove_inline_citations("Check the Wi-Fi setup [KB-NET-001] [Wi-Fi].") == (
+        "Check the Wi-Fi setup [Wi-Fi].")
+    assert source_filename(r"C:\docs\policy_updates.txt") == "policy_updates.txt"
 
 
 def test_guard_replaces_ungrounded_answer_when_kb_has_nothing():
@@ -50,17 +64,21 @@ def test_guard_keeps_answer_when_ticket_tool_also_used():
     assert text == "I prepared a ticket for you."
 
 
-def test_guard_removes_fake_citations_and_adds_missing_ones():
+def test_guard_removes_inline_citations_from_answer():
     turn = kb_turn(SRC)
-    text, actions = apply_output_guardrails("Check rules [KB-FAKE-001].", turn)
-    assert "KB-FAKE-001" not in text and "Sources: [KB-EML-004]" in text
-    assert any(a.startswith("invalid_citations_removed") for a in actions) and "citation_added" in actions
+    answer = ("Check Outlook synchronization settings and account connections "
+              "[KB-FAKE-001] [KB_Email_Configuration.pdf].")
+    text, actions = apply_output_guardrails(answer, turn)
+    assert "KB-FAKE-001" not in text and "KB_Email_Configuration.pdf" not in text
+    assert any(a.startswith("invalid_citations_removed") for a in actions)
+    assert "inline_citations_removed" in actions
 
 
-def test_guard_leaves_valid_cited_answer_unchanged():
+def test_guard_removes_valid_inline_citations_too():
     turn = kb_turn(SRC)
-    answer = "Restart Outlook [KB-EML-004]."
-    assert apply_output_guardrails(answer, turn) == (answer, [])
+    answer = "Outlook synchronization settings resolve account connection problems [KB_Email_Configuration.pdf]."
+    assert apply_output_guardrails(answer, turn) == (
+        "Outlook synchronization settings resolve account connection problems.", ["inline_citations_removed"])
 
 
 def test_guard_blocks_prompt_leak_and_redacts_keys():

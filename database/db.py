@@ -1,3 +1,5 @@
+"""SQLite operations for employee records and support-ticket workflows."""
+
 import csv
 import sqlite3
 from datetime import datetime, timezone
@@ -9,6 +11,7 @@ USER_VISIBLE_STATUSES = (*ADMIN_STATUSES, "Closure Requested")
 
 
 def get_connection():
+    """Open a SQLite connection with row access and foreign-key checks enabled."""
     DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DATABASE_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
@@ -17,7 +20,11 @@ def get_connection():
 
 
 def import_employees_from_csv(csv_path=None):
-    """Import/update the employee directory. The last five CSV rows are IT admins."""
+    """Import employee records and mark the last five CSV entries as admins.
+
+    The employee table is refreshed from the CSV while historical ticket owners
+    are retained as inactive records.
+    """
     csv_path = Path(csv_path) if csv_path else Path(__file__).resolve().parents[1] / "employees.csv"
     if not csv_path.exists():
         raise FileNotFoundError(f"Employee CSV file not found: {csv_path}")
@@ -59,6 +66,7 @@ def import_employees_from_csv(csv_path=None):
 
 
 def init_db(employee_csv_path=None):
+    """Create or migrate the database, then refresh the employee directory."""
     schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
     with get_connection() as conn:
         conn.executescript(schema)
@@ -80,6 +88,7 @@ def init_db(employee_csv_path=None):
 
 
 def get_employee(employee_id):
+    """Return one active employee by ID, or `None` when no active record exists."""
     with get_connection() as conn:
         row = conn.execute("""SELECT employee_id, full_name, department, email, role, is_active
             FROM employees WHERE employee_id = ? AND is_active = 1""",
@@ -88,6 +97,7 @@ def get_employee(employee_id):
 
 
 def list_employees(active_only=True):
+    """Return employees ordered by ID, optionally excluding inactive records."""
     sql = "SELECT employee_id, full_name, department, email, role, is_active FROM employees"
     if active_only:
         sql += " WHERE is_active = 1"
@@ -96,19 +106,30 @@ def list_employees(active_only=True):
         return [dict(row) for row in conn.execute(sql).fetchall()]
 
 
-def find_tickets(employee_id, keyword=""):
-    sql = "SELECT ticket_id, employee_id, category, description, priority, status, created_at, escalated_at, escalation_note, updated_at, updated_by, resolution_notes, closure_requested_at FROM tickets WHERE employee_id = ?"
+def find_tickets(employee_id, keyword="", status=""):
+    """Find an employee's tickets, optionally filtering by status and text."""
+    sql = """
+        SELECT ticket_id, employee_id, category, description, priority, status,
+               created_at, escalated_at, escalation_note, updated_at, updated_by,
+               resolution_notes, closure_requested_at
+        FROM tickets
+        WHERE employee_id = ?
+    """
     params = [(employee_id or "").strip().upper()]
     if keyword.strip():
         sql += " AND (LOWER(description) LIKE ? OR LOWER(category) LIKE ?)"
         term = f"%{keyword.strip().lower()}%"
         params.extend([term, term])
+    if status.strip():
+        sql += " AND LOWER(status) = LOWER(?)"
+        params.append(status.strip())
     sql += " ORDER BY created_at DESC"
     with get_connection() as conn:
         return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
 def list_all_tickets():
+    """Return all tickets with employee details, escalated tickets first."""
     sql = """SELECT t.ticket_id, t.employee_id, e.full_name AS employee_name,
         e.department, t.category, t.description, t.priority, t.status,
         t.created_at, t.escalated_at, t.updated_at, t.updated_by, t.resolution_notes,
@@ -120,14 +141,25 @@ def list_all_tickets():
 
 
 def update_ticket_status(admin_employee_id, ticket_id, new_status, note=""):
+    """Update a ticket as an admin and write the change to the audit history.
+
+    Returns a result dictionary with `success` and either the updated status
+    values or a user-readable error message.
+    """
     admin_employee_id = (admin_employee_id or "").strip().upper()
     ticket_id = (ticket_id or "").strip().upper()
     new_status = (new_status or "").strip().title()
     if new_status not in ADMIN_STATUSES:
-        return {"success": False, "message": f"Invalid status. Choose from: {', '.join(ADMIN_STATUSES)}."}
+        return {
+            "success": False,
+            "message": f"Invalid status. Choose from: {', '.join(ADMIN_STATUSES)}.",
+        }
     admin = get_employee(admin_employee_id)
     if not admin or admin["role"] != "it_admin":
-        return {"success": False, "message": "Only an IT Admin can update ticket status."}
+        return {
+            "success": False,
+            "message": "Only an IT Admin can update ticket status.",
+        }
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with get_connection() as conn:
         row = conn.execute("SELECT status, closure_requested_at FROM tickets WHERE ticket_id=?", (ticket_id,)).fetchone()
@@ -135,9 +167,15 @@ def update_ticket_status(admin_employee_id, ticket_id, new_status, note=""):
             return {"success": False, "message": f"Ticket {ticket_id} was not found."}
         old_status = row["status"]
         if old_status == "Closed":
-            return {"success": False, "message": "Closed tickets are final and cannot be changed."}
+            return {
+                "success": False,
+                "message": "Closed tickets are final and cannot be changed.",
+            }
         if new_status == "Closed" and not row["closure_requested_at"]:
-            return {"success": False, "message": "The employee must request ticket closure before an IT Admin can close it."}
+            return {
+                "success": False,
+                "message": "The employee must request ticket closure before an IT Admin can close it.",
+            }
         if old_status == new_status and not note.strip():
             return {"success": False, "message": "The ticket already has this status."}
         conn.execute("""UPDATE tickets SET status=?, updated_at=?, updated_by=?,
@@ -147,17 +185,29 @@ def update_ticket_status(admin_employee_id, ticket_id, new_status, note=""):
             (ticket_id, old_status, new_status, updated_by, note, changed_at)
             VALUES (?, ?, ?, ?, ?, ?)""",
             (ticket_id, old_status, new_status, admin_employee_id, note.strip(), now))
-    return {"success": True, "ticket_id": ticket_id, "old_status": old_status,
-            "new_status": new_status, "updated_by": admin_employee_id, "updated_at": now}
+    return {
+        "success": True,
+        "ticket_id": ticket_id,
+        "old_status": old_status,
+        "new_status": new_status,
+        "updated_by": admin_employee_id,
+        "updated_at": now,
+    }
 
 
 def request_ticket_closure(employee_id, ticket_id, note=""):
-    """Record an employee's request to close a resolved ticket; only an IT Admin can close it."""
+    """Record an employee's closure request for their resolved ticket.
+
+    This changes the status to `Closure Requested`; an admin must close it later.
+    """
     employee_id = (employee_id or "").strip().upper()
     ticket_id = (ticket_id or "").strip().upper()
     employee = get_employee(employee_id)
     if not employee or employee["role"] != "employee":
-        return {"success": False, "message": "Only an employee can request closure of their ticket."}
+        return {
+            "success": False,
+            "message": "Only an employee can request closure of their ticket.",
+        }
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with get_connection() as conn:
         row = conn.execute(
@@ -165,13 +215,31 @@ def request_ticket_closure(employee_id, ticket_id, note=""):
             (ticket_id, employee_id),
         ).fetchone()
         if not row:
-            return {"success": False, "message": f"Ticket {ticket_id} was not found under your employee profile."}
+            return {
+                "success": False,
+                "message": f"Ticket {ticket_id} was not found under your employee profile.",
+            }
         if row["status"] == "Closed":
-            return {"success": False, "message": f"Ticket {ticket_id} is already closed."}
+            return {
+                "success": False,
+                "message": f"Ticket {ticket_id} is already closed.",
+            }
         if row["closure_requested_at"] or row["status"] == "Closure Requested":
-            return {"success": False, "message": f"A closure request for ticket {ticket_id} is already pending with the IT Admin team."}
+            return {
+                "success": False,
+                "message": (
+                    f"A closure request for ticket {ticket_id} is already pending "
+                    "with the IT Admin team."
+                ),
+            }
         if row["status"] != "Resolved":
-            return {"success": False, "message": f"Ticket {ticket_id} must be Resolved before you can request closure. Its current status is {row['status']}."}
+            return {
+                "success": False,
+                "message": (
+                    f"Ticket {ticket_id} must be Resolved before you can request "
+                    f"closure. Its current status is {row['status']}."
+                ),
+            }
         conn.execute(
             "UPDATE tickets SET status='Closure Requested', closure_requested_at=?, closure_requested_by=? WHERE ticket_id=?",
             (now, employee_id, ticket_id),
@@ -181,11 +249,19 @@ def request_ticket_closure(employee_id, ticket_id, note=""):
             VALUES (?, 'Resolved', 'Closure Requested', ?, ?, ?)""",
             (ticket_id, employee_id, (note or "Employee requested ticket closure.").strip(), now),
         )
-    return {"success": True, "ticket_id": ticket_id, "status": "Closure Requested",
-            "message": f"Your request to close ticket {ticket_id} has been sent to the IT Admin team. The ticket will be permanently closed after an IT Admin approves it."}
+    return {
+        "success": True,
+        "ticket_id": ticket_id,
+        "status": "Closure Requested",
+        "message": (
+            f"Your request to close ticket {ticket_id} has been sent to the IT Admin "
+            "team. The ticket will be permanently closed after an IT Admin approves it."
+        ),
+    }
 
 
 def get_ticket_status_history(ticket_id):
+    """Return status changes for a ticket, newest first."""
     with get_connection() as conn:
         return [dict(row) for row in conn.execute("""SELECT h.*, e.full_name AS actor_name
             FROM ticket_status_history h LEFT JOIN employees e ON e.employee_id=h.updated_by
@@ -193,6 +269,7 @@ def get_ticket_status_history(ticket_id):
 
 
 def insert_ticket(employee_id, category, description, priority):
+    """Create a ticket for an active employee and return its generated details."""
     from uuid import uuid4
     employee = get_employee(employee_id)
     if not employee:
@@ -216,7 +293,10 @@ def _parse_timestamp(value):
 
 
 def request_ticket_escalation(employee_id, ticket_id, note=""):
-    """Escalate an owned ticket only after it has been open for four hours."""
+    """Escalate an owned unresolved ticket after its four-hour waiting period.
+
+    Returns a result code and message; early requests include the remaining wait.
+    """
     from math import ceil
     employee_id = (employee_id or "").strip().upper()
     ticket_id = (ticket_id or "").strip().upper()
@@ -227,16 +307,32 @@ def request_ticket_escalation(employee_id, ticket_id, note=""):
             (ticket_id, employee_id),
         ).fetchone()
         if not row:
-            return {"success": False, "code": "not_found", "message": "I couldn't find that ticket under your employee profile."}
+            return {
+                "success": False,
+                "code": "not_found",
+                "message": "I couldn't find that ticket under your employee profile.",
+            }
         ticket = dict(row)
         if ticket.get("escalated_at") or ticket["status"].lower() == "escalated":
-            return {"success": False, "code": "already_escalated", "message": f"Ticket {ticket_id} has already been escalated."}
+            return {
+                "success": False,
+                "code": "already_escalated",
+                "message": f"Ticket {ticket_id} has already been escalated.",
+            }
         if ticket["status"].lower() in {"resolved", "closed", "cancelled"}:
-            return {"success": False, "code": "not_eligible", "message": f"Ticket {ticket_id} is {ticket['status']} and cannot be escalated."}
+            return {
+                "success": False,
+                "code": "not_eligible",
+                "message": f"Ticket {ticket_id} is {ticket['status']} and cannot be escalated.",
+            }
         try:
             created = _parse_timestamp(ticket["created_at"])
         except (TypeError, ValueError):
-            return {"success": False, "code": "invalid_created_at", "message": "The ticket creation timestamp is invalid. Please contact the service desk."}
+            return {
+                "success": False,
+                "code": "invalid_created_at",
+                "message": "The ticket creation timestamp is invalid. Please contact the service desk.",
+            }
         elapsed_seconds = max(0.0, (now - created).total_seconds())
         required_seconds = 4 * 60 * 60
         if elapsed_seconds < required_seconds:
@@ -244,8 +340,16 @@ def request_ticket_escalation(employee_id, ticket_id, note=""):
             total_minutes = ceil(remaining / 60)
             hours, minutes = divmod(total_minutes, 60)
             wait_text = (f"{hours} hour(s) and {minutes} minute(s)" if hours else f"{minutes} minute(s)")
-            return {"success": False, "code": "too_early", "remaining_seconds": int(remaining),
-                    "message": f"Ticket {ticket_id} is not yet eligible for escalation. Please wait {wait_text}; escalation becomes available after 4 hours from ticket creation."}
+            return {
+                "success": False,
+                "code": "too_early",
+                "remaining_seconds": int(remaining),
+                "message": (
+                    f"Ticket {ticket_id} is not yet eligible for escalation. Please "
+                    f"wait {wait_text}; escalation becomes available after 4 hours "
+                    "from ticket creation."
+                ),
+            }
         escalated_at = now.isoformat(timespec="seconds")
         cursor = conn.execute(
             "UPDATE tickets SET status = 'Escalated', escalated_at = ?, escalation_note = ? "
@@ -254,5 +358,11 @@ def request_ticket_escalation(employee_id, ticket_id, note=""):
         )
         if cursor.rowcount != 1:
             return {"success": False, "code": "already_escalated", "message": f"Ticket {ticket_id} was already escalated or is no longer eligible."}
-        return {"success": True, "code": "escalated", "ticket_id": ticket_id, "status": "Escalated", "escalated_at": escalated_at,
-                "message": f"Ticket {ticket_id} has been successfully escalated."}
+        return {
+            "success": True,
+            "code": "escalated",
+            "ticket_id": ticket_id,
+            "status": "Escalated",
+            "escalated_at": escalated_at,
+            "message": f"Ticket {ticket_id} has been successfully escalated.",
+        }

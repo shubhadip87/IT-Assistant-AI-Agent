@@ -1,3 +1,5 @@
+"""Combine FAISS semantic search and BM25 keyword search for knowledge retrieval."""
+
 import hashlib
 import json
 import threading
@@ -14,7 +16,9 @@ _RRF_K = 60
 
 class HybridRetriever:
     """OpenAI embeddings + FAISS semantic search + BM25 lexical search + RRF fusion."""
+
     def __init__(self, embedder=None):
+        """Load a compatible index or build one using the provided embedder."""
         # An embedder can be injected (used by the offline tests); default is OpenAI.
         self.embedder = embedder or get_embeddings()
         self.documents = []
@@ -24,10 +28,12 @@ class HybridRetriever:
         self.refresh()
 
     def _fingerprint(self, docs):
+        """Return a hash that changes when the model or source documents change."""
         raw = OPENAI_EMBEDDING_MODEL + str(OPENAI_EMBEDDING_DIMENSIONS) + json.dumps(docs, sort_keys=True)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     def refresh(self):
+        """Load current source documents and refresh the semantic and lexical indexes."""
         with self.lock:
             docs = chunk_documents(load_documents())
             fingerprint = self._fingerprint(docs)
@@ -59,7 +65,7 @@ class HybridRetriever:
     def search(self, query: str, top_k: int = 4, min_score: float | None = None) -> list[dict]:
         """Hybrid search. Only chunks whose cosine similarity to the query is at least `min_score`
         are returned, so an off-topic question yields [] instead of the "least bad" articles.
-        Each result carries the citation metadata (ref_id, title, source, page) and its `score`."""
+        Each result includes citation metadata, cosine similarity, and its hybrid rank score."""
         if not query.strip():
             return []
         threshold = MIN_RELEVANCE_SCORE if min_score is None else min_score

@@ -1,3 +1,5 @@
+"""Tool for requesting closure of a resolved employee ticket."""
+
 import json
 from typing import Annotated
 from langchain_core.tools import tool

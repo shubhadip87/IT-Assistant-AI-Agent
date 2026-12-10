@@ -1,30 +1,25 @@
-import re
+"""Split source documents into overlapping, citation-aware text chunks."""
+
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from config import CHUNK_SIZE, CHUNK_OVERLAP
 
 
 def split_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
+    """Recursively split text on paragraph, line, and character boundaries with overlap."""
     if chunk_size <= 0 or overlap < 0 or overlap >= chunk_size:
         raise ValueError("Require chunk_size > overlap >= 0")
-    text = re.sub(r"\n{3,}", "\n\n", (text or "").strip())
+    text = (text or "").strip()
     if not text:
         return []
-    chunks, start = [], 0
-    while start < len(text):
-        end = min(start + chunk_size, len(text))
-        if end < len(text):
-            boundary = max(text.rfind("\n", start, end), text.rfind(". ", start, end))
-            if boundary > start + chunk_size // 2:
-                end = boundary + 1
-        piece = text[start:end].strip()
-        if piece:
-            chunks.append(piece)
-        if end >= len(text):
-            break
-        start = max(end - overlap, start + 1)
-    return chunks
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=overlap,
+    )
+    return splitter.split_text(text)
 
 
 def chunk_documents(documents: list[dict]) -> list[dict]:
+    """Create chunks while preserving each document's citation metadata."""
     chunks = []
     for doc in documents:
         for i, chunk in enumerate(split_text(doc["text"])):

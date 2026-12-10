@@ -1,4 +1,4 @@
-"""Employee-ID identification against the employee database (replaces the old profile dropdowns)."""
+"""Recognize and remove employee IDs supplied during the sign-in flow."""
 import re
 
 from database.db import get_employee
@@ -41,4 +41,5 @@ def remove_employee_id(text: str, employee_id: str) -> str:
 
 
 def has_question(text: str) -> bool:
+    """Return whether text contains at least four alphabetic characters."""
     return len(re.sub(r"[^A-Za-z]", "", text or "")) >= 4

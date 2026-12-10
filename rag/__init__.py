@@ -1,0 +1,1 @@
+"""Document loading, indexing, and hybrid knowledge-base retrieval."""

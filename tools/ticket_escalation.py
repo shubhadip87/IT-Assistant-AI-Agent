@@ -1,3 +1,5 @@
+"""Tool for requesting escalation of the signed-in employee's ticket."""
+
 import json
 from typing import Annotated
 from langchain_core.tools import tool

@@ -1,16 +1,17 @@
-"""Load knowledge-base articles from PDF and Markdown files.
+"""Load knowledge-base articles from PDF, Markdown, Word, and plain-text files.
 
 Every returned document carries the metadata needed for citations:
     source  - file name, e.g. "KB_Email_Configuration.pdf"
-    ref_id  - citation ID, e.g. "KB-EML-004" (PDF articles) or "VPN-02" (Markdown sections)
+    ref_id  - article/section identifier
     title   - article / section title
-    page    - 1-based page number for PDFs, None for Markdown
+    page    - 1-based page number for PDFs, None for other formats
 """
 import logging
 import re
 from pathlib import Path
 
 from config import KNOWLEDGE_BASE_PATH
+from langchain_community.document_loaders import PyPDFLoader, TextLoader
 
 logger = logging.getLogger(__name__)
 
@@ -55,10 +56,8 @@ def _unwrap(text: str) -> str:
 
 
 def _parse_pdf(path: Path) -> list[dict]:
-    from pypdf import PdfReader  # imported lazily so Markdown-only setups do not need it
-
-    reader = PdfReader(str(path))
-    pages = _clean_page_texts([(p.extract_text() or "") for p in reader.pages])
+    """Extract article records from a PDF, or one record per page as a fallback."""
+    pages = _clean_page_texts([doc.page_content for doc in PyPDFLoader(str(path)).load()])
     if not any(pages):
         logger.warning("No extractable text in %s (scanned PDF?) - skipped", path.name)
         return []
@@ -69,6 +68,7 @@ def _parse_pdf(path: Path) -> list[dict]:
         full += text + "\n"
 
     def page_at(offset: int) -> int:
+        """Find the PDF page containing a character offset in the joined text."""
         page = 1
         for start, number in starts:
             if start <= offset:
@@ -93,10 +93,11 @@ def _parse_pdf(path: Path) -> list[dict]:
 
 
 def _parse_markdown(path: Path, counters: dict) -> list[dict]:
-    text = path.read_text(encoding="utf-8", errors="ignore").strip()
+    """Convert Markdown headings into separately citable article sections."""
+    text = TextLoader(str(path), encoding="utf-8", autodetect_encoding=True).load()[0].page_content.strip()
     if not text:
         return []
-    prefix = re.split(r"[_\-\s]", path.stem)[0].upper() or "KB"
+    prefix = _id_prefix(path)
     h1 = re.search(r"^#\s+(.+)$", text, re.M)
     doc_title = h1.group(1).strip() if h1 else path.stem
     parts = re.split(r"^(?=##\s)", text, flags=re.M)
@@ -108,24 +109,96 @@ def _parse_markdown(path: Path, counters: dict) -> list[dict]:
         # The intro before the first "##" is only the H1 line; do not index a heading with no content.
         if not h2 and len(sections) > 1 and len(section.splitlines()) <= 1:
             continue
-        counters[prefix] = counters.get(prefix, 0) + 1
-        docs.append({"source": path.name, "path": str(path), "ref_id": f"{prefix}-{counters[prefix]:02d}",
+        ref_id = _next_ref_id(prefix, counters)
+        docs.append({"source": path.name, "path": str(path), "ref_id": ref_id,
                      "title": title, "page": None, "text": section})
     return docs
 
 
+def _id_prefix(path: Path) -> str:
+    """Derive a short identifier prefix from a knowledge-base filename."""
+    return re.split(r"[_\-\s]", path.stem)[0].upper() or "KB"
+
+
+def _next_ref_id(prefix: str, counters: dict) -> str:
+    """Return a unique, readable identifier for a non-PDF source document."""
+    counters[prefix] = counters.get(prefix, 0) + 1
+    return f"{prefix}-{counters[prefix]:02d}"
+
+
+def _parse_text(path: Path, counters: dict) -> list[dict]:
+    """Load a plain-text file as one citable document."""
+    text = TextLoader(str(path), encoding="utf-8-sig", autodetect_encoding=True).load()[0].page_content.strip()
+    if not text:
+        return []
+    prefix = _id_prefix(path)
+    return [{
+        "source": path.name,
+        "path": str(path),
+        "ref_id": _next_ref_id(prefix, counters),
+        "title": path.stem,
+        "page": None,
+        "text": text,
+    }]
+
+
+def _parse_docx(path: Path, counters: dict) -> list[dict]:
+    """Extract paragraphs and tables from a modern Word document."""
+    from docx import Document as WordDocument
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    document = WordDocument(str(path))
+    blocks = []
+    for block in document.iter_inner_content():
+        if isinstance(block, Paragraph):
+            text = block.text.strip()
+            if text:
+                blocks.append(text)
+        elif isinstance(block, Table):
+            for row in block.rows:
+                cells = [cell.text.strip().replace("\n", " ") for cell in row.cells]
+                if any(cells):
+                    blocks.append(" | ".join(cells))
+
+    text = "\n".join(blocks).strip()
+    if not text:
+        return []
+    prefix = _id_prefix(path)
+    title = document.core_properties.title or path.stem
+    return [{
+        "source": path.name,
+        "path": str(path),
+        "ref_id": _next_ref_id(prefix, counters),
+        "title": title,
+        "page": None,
+        "text": text,
+    }]
+
+
 def load_documents() -> list[dict]:
+    """Load supported files and reject missing or duplicate article identifiers."""
     root = Path(KNOWLEDGE_BASE_PATH)
     if not root.exists():
         raise FileNotFoundError(f"Knowledge base folder not found: {root}")
     docs, counters = [], {}
-    for path in sorted(p for p in root.rglob("*") if p.suffix.lower() in {".pdf", ".md"}):
+    supported_extensions = {".pdf", ".md", ".docx", ".txt"}
+    for path in sorted(p for p in root.rglob("*") if p.suffix.lower() in supported_extensions):
         try:
-            docs.extend(_parse_pdf(path) if path.suffix.lower() == ".pdf" else _parse_markdown(path, counters))
+            suffix = path.suffix.lower()
+            if suffix == ".pdf":
+                docs.extend(_parse_pdf(path))
+            elif suffix == ".md":
+                docs.extend(_parse_markdown(path, counters))
+            elif suffix == ".docx":
+                docs.extend(_parse_docx(path, counters))
+            else:
+                docs.extend(_parse_text(path, counters))
         except Exception:
             logger.exception("Could not read knowledge-base file %s", path)
     if not docs:
-        raise ValueError(f"No PDF or Markdown knowledge articles found in {root}")
+        formats = ", ".join(sorted(supported_extensions))
+        raise ValueError(f"No supported knowledge articles ({formats}) found in {root}")
     seen = set()
     for doc in docs:
         if doc["ref_id"] in seen:

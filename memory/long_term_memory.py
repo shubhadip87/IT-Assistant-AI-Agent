@@ -11,6 +11,7 @@ SENSITIVE = re.compile(r"\b(password|passcode|secret|api[_ -]?key|token|credit c
 
 
 def save_memory(user_id: str, memory_text: str, memory_type: str = "preference") -> tuple[bool, str]:
+    """Save an explicitly approved, non-sensitive fact for one user."""
     user_id = (user_id or "").strip().upper()
     memory_text = (memory_text or "").strip()
     if not user_id:
@@ -29,6 +30,7 @@ def save_memory(user_id: str, memory_text: str, memory_type: str = "preference")
 
 
 def list_memories(user_id: str, limit: int = 20) -> list[dict]:
+    """Return the user's most recently updated saved facts."""
     with get_connection() as conn:
         rows = conn.execute("SELECT memory_id, memory_text, memory_type, created_at FROM user_memories WHERE user_id=? ORDER BY updated_at DESC LIMIT ?",
                             ((user_id or "").strip().upper(), limit)).fetchall()
@@ -36,6 +38,7 @@ def list_memories(user_id: str, limit: int = 20) -> list[dict]:
 
 
 def retrieve_memory_context(user_id: str, limit: int = 8) -> str:
+    """Format saved facts as context for the current agent turn."""
     memories = list_memories(user_id, limit)
     if not memories:
         return "No saved long-term user memories."
@@ -43,6 +46,7 @@ def retrieve_memory_context(user_id: str, limit: int = 8) -> str:
 
 
 def forget_memories(user_id: str, contains: str = "") -> int:
+    """Delete all of a user's memories or only those containing a phrase."""
     with get_connection() as conn:
         if contains.strip():
             cur = conn.execute("DELETE FROM user_memories WHERE user_id=? AND LOWER(memory_text) LIKE ?",

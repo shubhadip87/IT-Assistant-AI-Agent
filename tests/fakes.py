@@ -36,6 +36,12 @@ class FakeChat:
         self.category = category
         self.final_text = final_text      # None => echo the first citation ID found in the tool result
         self.calls = []
+        self.model_inputs = []
+        self.summary_inputs = []
+
+    def invoke(self, messages):
+        self.summary_inputs.append(messages)
+        return AIMessage(content="The user is troubleshooting VPN connectivity.")
 
     def with_structured_output(self, schema):
         outer = self
@@ -51,6 +57,7 @@ class FakeChat:
         class _Bound:
             def invoke(self, messages):
                 outer.calls.append(tool_choice)
+                outer.model_inputs.append(messages)
                 last = messages[-1]
                 if isinstance(last, ToolMessage):
                     if outer.final_text is not None:

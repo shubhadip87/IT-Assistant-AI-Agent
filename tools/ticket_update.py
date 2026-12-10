@@ -1,3 +1,5 @@
+"""IT Admin tool for changing ticket status and recording an update note."""
+
 import json
 from typing import Annotated
 from langchain_core.tools import tool

@@ -11,6 +11,8 @@ from agent.responses import INJECTION_MESSAGE, SECRET_MESSAGE
 
 
 class GuardResult(NamedTuple):
+    """Outcome of checking one user message."""
+
     ok: bool
     code: str      # "", "empty", "too_long", "injection", "secret"
     message: str   # what to show the user when ok is False
@@ -34,6 +36,7 @@ _CARD_CANDIDATE = re.compile(r"\b(?:\d[ -]?){13,19}\b")
 
 
 def _luhn_ok(number: str) -> bool:
+    """Return whether a 13-19 digit number passes the Luhn checksum."""
     digits = [int(c) for c in number if c.isdigit()]
     if not 13 <= len(digits) <= 19:
         return False
@@ -46,6 +49,7 @@ def _luhn_ok(number: str) -> bool:
 
 
 def contains_secret(text: str) -> bool:
+    """Detect common API keys, credential assignments, and valid card numbers."""
     if _API_KEY.search(text):
         return True
     for match in _SECRET_ASSIGNMENT.finditer(text):
@@ -57,6 +61,7 @@ def contains_secret(text: str) -> bool:
 
 
 def check_user_input(text: str) -> GuardResult:
+    """Reject empty, oversized, unsafe, or secret-containing input."""
     if not text or not text.strip():
         return GuardResult(False, "empty", "Please enter a question.")
     if len(text) > MAX_INPUT_LENGTH:
@@ -75,4 +80,5 @@ def validate_user_input(text: str):
 
 
 def redact_secrets(text: str) -> str:
+    """Replace API-key-like strings in generated output."""
     return _API_KEY.sub("[redacted]", text or "")

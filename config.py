@@ -1,3 +1,5 @@
+"""Load application settings from environment variables and the local .env file."""
+
 import os
 from pathlib import Path
 from dotenv import load_dotenv

@@ -1,11 +1,13 @@
+"""Streamlit interface for employee sign-in, support chat, and ticket administration."""
+
 import time
 import uuid
 
 import streamlit as st
 from langchain_core.messages import HumanMessage, AIMessage
 
-from agent.citations import turn_messages, collect_turn_sources, cited_sources, format_source
-from agent.graph import graph
+from rag.citations import turn_messages, collect_turn_sources, format_source
+from agent.graph import graph, checkpointer
 from config import OPENAI_CHAT_MODEL, MAX_ID_ATTEMPTS, ID_LOCKOUT_SECONDS
 from database.db import (
     init_db, get_employee, list_all_tickets,
@@ -17,6 +19,7 @@ from utils.identity import find_employee_in_text, looks_like_id_attempt, remove_
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
+MAX_DISPLAY_SOURCES = 2
 st.set_page_config(page_title="Agentic IT Support Assistant", page_icon="🎫", layout="wide")
 init_db()
 
@@ -41,12 +44,15 @@ if st.session_state.user_id and not employee:       # record removed/deactivated
 
 
 def reset_conversation():
+    """Start a new chat thread and clear in-page conversation data."""
+    checkpointer.delete_thread(st.session_state.thread_id)
     st.session_state.thread_id = str(uuid.uuid4())
     st.session_state.chat_history = []
     st.session_state.tool_events = []
 
 
 def sign_out():
+    """Sign out the current employee and reset identity-related session state."""
     reset_conversation()
     st.session_state.user_id = None
     st.session_state.pending_question = None
@@ -55,6 +61,7 @@ def sign_out():
 
 
 def add_message(role, content, sources=None):
+    """Append one message and its verified sources to the chat history."""
     st.session_state.chat_history.append({"role": role, "content": content, "sources": sources or []})
 
 
@@ -64,16 +71,19 @@ def run_agent(question: str):
     try:
         config = {"configurable": {"thread_id": st.session_state.thread_id}}
         with st.spinner("Searching the knowledge base..."):
-            result = graph.invoke({"messages": [HumanMessage(content=question)], "user_id": st.session_state.user_id},
-                                  config=config)
+            result = graph.invoke(
+                {"messages": [HumanMessage(content=question)], "user_id": st.session_state.user_id},
+                config=config,
+            )
         messages = result.get("messages", [])
         turn = turn_messages(messages)
         for message in turn:
             if getattr(message, "type", "") == "tool":
-                st.session_state.tool_events.append(f"Tool: {getattr(message, 'name', 'unknown')} | {str(message.content)[:350]}")
+                event = f"Tool: {getattr(message, 'name', 'unknown')} | {str(message.content)[:350]}"
+                st.session_state.tool_events.append(event)
         answer = next((m.content for m in reversed(turn) if isinstance(m, AIMessage) and m.content),
                       "I couldn't generate a response. Please try again.")
-        sources = cited_sources(answer, collect_turn_sources(turn))
+        sources = collect_turn_sources(turn)[:MAX_DISPLAY_SOURCES]
         add_message("assistant", answer, sources)
     except Exception:
         logger.exception("Chat request failed")
@@ -81,13 +91,21 @@ def run_agent(question: str):
 
 
 def sign_in(emp: dict):
+    """Store the verified employee identity and begin a user-specific chat thread."""
     st.session_state.user_id = emp["employee_id"]
     st.session_state.thread_id = str(uuid.uuid4())   # a fresh, user-specific conversation thread
     st.session_state.awaiting_id = False
     st.session_state.id_attempts = 0
-    role = "an **IT Admin**. The IT Admin Dashboard is now available above the chat" if emp["role"] == "it_admin" else "an **employee**"
+    if emp["role"] == "it_admin":
+        role = "an **IT Admin**. The IT Admin Dashboard is now available above the chat"
+    else:
+        role = "an **employee**"
     first_name = emp["full_name"].split()[0]
-    add_message("assistant", f"Thanks, {first_name}. Your Employee ID **{emp['employee_id']}** is verified and you are signed in as {role}.")
+    add_message(
+        "assistant",
+        f"Thanks, {first_name}. Your Employee ID **{emp['employee_id']}** is verified "
+        f"and you are signed in as {role}.",
+    )
 
 
 def handle_identity(prompt: str):
@@ -95,7 +113,11 @@ def handle_identity(prompt: str):
     matched against the employee database, then the held question is answered."""
     if time.time() < st.session_state.locked_until:
         minutes = int((st.session_state.locked_until - time.time()) // 60) + 1
-        add_message("assistant", f"Too many unsuccessful Employee ID attempts. Please try again in about {minutes} minute(s) or contact the Service Desk.")
+        add_message(
+            "assistant",
+            f"Too many unsuccessful Employee ID attempts. Please try again in about "
+            f"{minutes} minute(s) or contact the Service Desk.",
+        )
         return
     emp = find_employee_in_text(prompt)
     if emp:
@@ -115,19 +137,36 @@ def handle_identity(prompt: str):
                 st.session_state.pending_question = None
                 st.session_state.awaiting_id = False
                 st.session_state.id_attempts = 0
-                add_message("assistant", "That Employee ID could not be matched and the attempt limit has been reached. Please contact the Service Desk if you need help.")
+                add_message(
+                    "assistant",
+                    "That Employee ID could not be matched and the attempt limit has been reached. "
+                    "Please contact the Service Desk if you need help.",
+                )
             else:
                 left = MAX_ID_ATTEMPTS - st.session_state.id_attempts
-                add_message("assistant", f"I couldn't match that Employee ID in the employee database. Please check it and try again ({left} attempt(s) left).")
+                add_message(
+                    "assistant",
+                    f"I couldn't match that Employee ID in the employee database. "
+                    f"Please check it and try again ({left} attempt(s) left).",
+                )
         else:
-            add_message("assistant", "I still need your Employee ID before I can answer your question. Please type it (for example, EMP005).")
+            add_message(
+                "assistant",
+                "I still need your Employee ID before I can answer your question. "
+                "Please type it (for example, EMP005).",
+            )
         return
     st.session_state.pending_question = prompt       # first question: ask for the ID
     st.session_state.awaiting_id = True
-    add_message("assistant", "Before I can help, I need to verify who you are. Please enter your **Employee ID** (for example, EMP005), and I'll answer your question right after.")
+    add_message(
+        "assistant",
+        "Before I can help, I need to verify who you are. Please enter your **Employee ID** "
+        "(for example, EMP005), and I'll answer your question right after.",
+    )
 
 
 def handle_prompt(prompt: str):
+    """Validate a chat message before routing it to sign-in or the agent."""
     guard = check_user_input(prompt)
     if not guard.ok:
         # Blocked text (injection attempts, pasted secrets) is not stored, shown again, or sent to the model.

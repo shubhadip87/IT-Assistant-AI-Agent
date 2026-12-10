@@ -1,0 +1,1 @@
+"""Consent-based long-term user memory."""

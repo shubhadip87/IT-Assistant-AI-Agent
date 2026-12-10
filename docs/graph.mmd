@@ -5,42 +5,42 @@ config:
 ---
 graph TD;
 	__start__([<p>__start__</p>]):::first
-	dispatch(dispatch)
-	scope_check(scope_check)
-	out_of_scope(out_of_scope)
-	blocked(blocked)
-	output_guard(output_guard)
+	request_router(request_router)
+	scope_classifier(scope_classifier)
+	out_of_scope_response(out_of_scope_response)
+	input_guardrail(input_guardrail)
+	response_guardrail(response_guardrail)
 	agent(agent)
 	tools(tools<hr/><small><em>__tools = knowledge_search, ticket_lookup, prepare_ticket, ticket_escalation, ticket_update, ticket_close_request</em></small>)
-	after_tools(after_tools)
-	confirmation(confirmation)
+	process_tool_results(process_tool_results)
+	ticket_confirmation(ticket_confirmation)
 	create_ticket(create_ticket)
 	cancel_ticket(cancel_ticket)
 	clarify_confirmation(clarify_confirmation)
-	memory_ack(memory_ack)
+	memory_acknowledgement(memory_acknowledgement)
 	__end__([<p>__end__</p>]):::last
-	__start__ --> dispatch;
-	after_tools -.-> agent;
-	after_tools -.-> confirmation;
-	agent -.-> output_guard;
+	__start__ --> request_router;
+	process_tool_results -.-> agent;
+	process_tool_results -.-> ticket_confirmation;
+	agent -.-> response_guardrail;
 	agent -.-> tools;
-	dispatch -.-> blocked;
-	dispatch -. &nbsp;cancel&nbsp; .-> cancel_ticket;
-	dispatch -. &nbsp;clarify&nbsp; .-> clarify_confirmation;
-	dispatch -. &nbsp;create&nbsp; .-> create_ticket;
-	dispatch -.-> memory_ack;
-	dispatch -. &nbsp;agent&nbsp; .-> scope_check;
-	scope_check -.-> agent;
-	scope_check -.-> out_of_scope;
-	tools --> after_tools;
-	blocked --> __end__;
+	request_router -.-> input_guardrail;
+	request_router -. &nbsp;cancel&nbsp; .-> cancel_ticket;
+	request_router -. &nbsp;clarify&nbsp; .-> clarify_confirmation;
+	request_router -. &nbsp;create&nbsp; .-> create_ticket;
+	request_router -.-> memory_acknowledgement;
+	request_router -. &nbsp;agent&nbsp; .-> scope_classifier;
+	scope_classifier -.-> agent;
+	scope_classifier -.-> out_of_scope_response;
+	tools --> process_tool_results;
+	input_guardrail --> __end__;
 	cancel_ticket --> __end__;
 	clarify_confirmation --> __end__;
-	confirmation --> __end__;
+	ticket_confirmation --> __end__;
 	create_ticket --> __end__;
-	memory_ack --> __end__;
-	out_of_scope --> __end__;
-	output_guard --> __end__;
+	memory_acknowledgement --> __end__;
+	out_of_scope_response --> __end__;
+	response_guardrail --> __end__;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc

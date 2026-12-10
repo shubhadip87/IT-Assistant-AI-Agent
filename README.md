@@ -17,7 +17,7 @@ The application provides conversational IT support, knowledge-base-driven answer
 - Ticket creation requires a separate, explicit Yes/No confirmation from the user.
 
 ### Retrieval-Augmented Generation (RAG)
-- Supports PDF and Markdown knowledge-base documents.
+- Supports PDF, Markdown, Word (`.docx`), and plain-text (`.txt`) knowledge-base documents.
 - Document loading, text chunking, and embedding generation.
 - FAISS vector store for semantic retrieval.
 - BM25 for keyword-based retrieval.
@@ -33,7 +33,7 @@ The application provides conversational IT support, knowledge-base-driven answer
 - Employee IDs are verified by the application and are never sent to the language model.
 
 ### Verified Knowledge-Base Citations
-- Knowledge-based answers include article IDs, such as `[KB-EML-004]`.
+- Factual sentences use inline source-file citations, such as `[KB_Email_Configuration.pdf]`.
 - Citations are validated against the documents actually retrieved.
 - The UI displays a Sources panel containing the article ID, title, source file, and page number.
 - Fabricated or unverified citations are removed.
@@ -61,6 +61,12 @@ The application provides conversational IT support, knowledge-base-driven answer
 - Users can remove specific memories using `Forget ...`.
 - Users can also clear all saved memories using the sidebar.
 - Saved memories are retrieved and supplied as context in subsequent conversations.
+
+### Short-Term Conversation Memory
+- LangGraph's SQLite checkpointer stores message history and graph state by conversation thread.
+- The model receives a rolling window of the 10 latest completed Q&A turns plus a checkpointed summary of older turns.
+- Follow-up questions can use earlier messages in the same thread, including recalling the previous user question.
+- Clear / New conversation and sign-out delete that thread's checkpoint; long-term saved memories remain available.
 
 ### IT Admin Dashboard
 - View all tickets.
@@ -115,9 +121,6 @@ app.py
   │    ├── responses.py
   │    │    └── Fixed responses and blocked messages
   │    │
-  │    ├── citations.py
-  │    │    └── Source collection and citation verification
-  │    │
   │    └── output_guard.py
   │         └── Grounding, citation and leak guardrails
   │
@@ -127,6 +130,9 @@ app.py
   │
   ├── rag/
   │    ├── service.py
+  │    ├── citations.py
+  │    │    └── Sentence-level TF-IDF citation matching to source filenames
+  │    │
   │    ├── document_loader.py
   │    ├── chunking.py
   │    ├── embeddings.py
@@ -148,9 +154,9 @@ The main workflow uses routing, scope classification, agent execution, tool call
 ```text
                  START
                    |
-                dispatch
+             request_router
                    |
-               scope_check
+            scope_classifier
                    |
           +--------+---------+
           |                  |
@@ -162,7 +168,7 @@ The main workflow uses routing, scope classification, agent execution, tool call
           |
     Knowledge / Ticket
           |
-     output_guard
+   response_guardrail
           |
           END
 ```
@@ -250,6 +256,8 @@ Supported document formats:
 
 - PDF files: `KB_*.pdf`
 - Markdown file: `vpn_troubleshooting.md`
+- Word documents: `.docx` (legacy `.doc` files are not supported)
+- Plain-text files: `.txt`
 
 The document loader extracts article content and attaches citation metadata.
 
@@ -441,28 +449,27 @@ Every generated chunk retains:
 
 ### 8.2 Citation Validation
 
-Knowledge-based answers must include article IDs in square brackets.
+Factual knowledge-base statements receive inline citations to retrieved source files.
 
 Example:
 
 ```text
-Follow the recommended Outlook troubleshooting steps
-[KB-EML-001].
+Follow the recommended Outlook troubleshooting steps [KB_Email_Configuration.pdf].
 ```
 
 The citation workflow:
 
-1. Collects the actual retrieval results.
-2. Validates the article IDs against the retrieved sources.
-3. Removes citations that were not retrieved during the current turn.
-4. Adds a `Sources:` line if the model omits citations.
+1. Collects the retrieved article chunks and their source filenames.
+2. Uses TF-IDF and cosine similarity to match each factual answer sentence to its most relevant chunks.
+3. Adds inline citations using the retrieved source filenames, with up to two matches per sentence.
+4. Removes legacy article-ID citations and source-file citations that were not retrieved this turn.
 5. Displays the verified sources in the UI.
 
 The Sources panel is generated from the actual retrieval results, not from model-generated citation text.
 
 ### 8.3 Out-of-Domain Questions
 
-A scope-classification step (`scope_check`) categorizes incoming messages into:
+A scope-classification step (`scope_classifier`) categorizes incoming messages into:
 
 - `it_support`
 - `ticket`
@@ -535,10 +542,10 @@ The application implements multiple guardrail layers to reduce prompt injection,
 | Input | Empty messages and maximum input length (`MAX_INPUT_LENGTH`) | `utils/guardrails.py` |
 | Input | Prompt-injection phrases and malicious instructions | `utils/guardrails.py` |
 | Input | Pasted passwords, MFA codes, API keys and card numbers | `utils/guardrails.py` |
-| Routing | Out-of-domain questions receive fixed responses | `scope_check` node |
+| Routing | Out-of-domain questions receive fixed responses | `scope_classifier` node |
 | Retrieval | Similarity-based relevance threshold | `rag/hybrid_retriever.py` |
 | Output | Prevents unsupported answers when knowledge-base content is unavailable | `agent/output_guard.py` |
-| Output | Removes fabricated citations and adds missing citations | `agent/output_guard.py` |
+| Output | Validates source-file citations and adds sentence-level TF-IDF citations | `agent/output_guard.py` |
 | Output | System-prompt leak detection and API-key-like string redaction | `agent/output_guard.py` |
 | Tools | Ticket ownership, user roles, escalation timing and closure rules | `database/db.py` |
 
@@ -571,7 +578,7 @@ The RAG implementation is divided into independent modules.
 
 | Module | Responsibility |
 |---|---|
-| `rag/document_loader.py` | Loads PDF and Markdown documents and attaches citation metadata. |
+| `rag/document_loader.py` | Loads PDF, Markdown, Word, and plain-text documents and attaches citation metadata. |
 | `rag/chunking.py` | Splits documents into overlapping text chunks. |
 | `rag/embeddings.py` | Generates embeddings using OpenAI `text-embedding-3-small`. |
 | `rag/vector_store.py` | Normalizes and persists vectors in FAISS. |
