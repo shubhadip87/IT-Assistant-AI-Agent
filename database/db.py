@@ -106,8 +106,8 @@ def list_employees(active_only=True):
         return [dict(row) for row in conn.execute(sql).fetchall()]
 
 
-def find_tickets(employee_id, keyword=""):
-    """Find an employee's tickets, optionally matching category or description."""
+def find_tickets(employee_id, keyword="", status=""):
+    """Find an employee's tickets, optionally filtering by status and text."""
     sql = """
         SELECT ticket_id, employee_id, category, description, priority, status,
                created_at, escalated_at, escalation_note, updated_at, updated_by,
@@ -120,6 +120,9 @@ def find_tickets(employee_id, keyword=""):
         sql += " AND (LOWER(description) LIKE ? OR LOWER(category) LIKE ?)"
         term = f"%{keyword.strip().lower()}%"
         params.extend([term, term])
+    if status.strip():
+        sql += " AND LOWER(status) = LOWER(?)"
+        params.append(status.strip())
     sql += " ORDER BY created_at DESC"
     with get_connection() as conn:
         return [dict(r) for r in conn.execute(sql, params).fetchall()]

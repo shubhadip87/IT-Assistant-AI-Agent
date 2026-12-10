@@ -59,7 +59,9 @@ def test_first_question_asks_for_employee_id_then_answers_it(chat):
     assert ".pdf]" not in names[-1]
     assert "Vikram Singh" in sidebar_text(chat)
     assert not any("IT Admin Dashboard" in h.value for h in chat.header)
-    assert any("Sources (" in e.label for e in chat.expander)
+    source_labels = [e.label for e in chat.expander if e.label.startswith("📚 Sources (")]
+    assert source_labels
+    assert all(int(label.split("(", 1)[1].split(")", 1)[0]) <= 2 for label in source_labels)
 
 
 def test_clear_conversation_deletes_its_checkpoint(chat):

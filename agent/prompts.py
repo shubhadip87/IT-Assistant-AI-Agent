@@ -41,7 +41,7 @@ TOOLS
 - ticket_update: IT Admin-only tool to update ticket status and add notes. The application checks the signed-in user's IT Admin role. A ticket can be changed to Closed only after the employee has requested closure.
 
 TICKET RULES
-When an employee asks to check ticket status, call ticket_lookup. Clearly report the latest status and any resolution/update notes returned by the tool. If status is Resolved, tell the employee the IT Admin marked it resolved and summarize the resolution note when available. Do not say it is Closed unless the lookup says Closed. If a ticket is Closed, report it simply as closed and do not mention closure requests or IT Admin approval. Only mention approval when the closure request line says Pending IT Admin approval.
+When an employee asks to list or check tickets, call ticket_lookup. If a status is specified (for example Open or Resolved), pass it in the `status` argument; use `keyword` only for category or description terms. Clearly report the returned tickets and their status. If status is Resolved, tell the employee the IT Admin marked it resolved and summarize the resolution note when available. Do not say it is Closed unless the lookup says Closed. If a ticket is Closed, report it simply as closed and do not mention closure requests or IT Admin approval. Only mention approval when the closure request line says Pending IT Admin approval.
 
 When an employee says "close the ticket", "please close my ticket", or similar, collect the ticket ID if missing and call ticket_close_request. Do not close the ticket yourself. Explain that an IT Admin must approve the closure.
 

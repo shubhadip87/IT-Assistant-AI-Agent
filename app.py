@@ -19,6 +19,7 @@ from utils.identity import find_employee_in_text, looks_like_id_attempt, remove_
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
+MAX_DISPLAY_SOURCES = 2
 st.set_page_config(page_title="Agentic IT Support Assistant", page_icon="🎫", layout="wide")
 init_db()
 
@@ -82,7 +83,7 @@ def run_agent(question: str):
                 st.session_state.tool_events.append(event)
         answer = next((m.content for m in reversed(turn) if isinstance(m, AIMessage) and m.content),
                       "I couldn't generate a response. Please try again.")
-        sources = collect_turn_sources(turn)
+        sources = collect_turn_sources(turn)[:MAX_DISPLAY_SOURCES]
         add_message("assistant", answer, sources)
     except Exception:
         logger.exception("Chat request failed")
